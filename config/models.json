@@ -1,5 +1,5 @@
 {
-  "_comment": "ACSF Venice Guard allowlist. Only these models can be used, only in TEE-only mode. tools=false models are chat-only: any tool use is refused. Changing this file requires re-running the installer, which records its hash.",
+  "_comment": "ACSF Venice Guard allowlist. Only these models can be used, only in TEE-only mode. tools=false models are chat-only: any tool use is refused. Changing this file requires re-running the installer, which records its hash. reasoning=false models have any effort setting removed (Venice reports no reasoning support for them).",
   "models": [
     {
       "name": "glm-5-3",
@@ -9,7 +9,8 @@
       "tools": true,
       "role": "default",
       "context": 1000000,
-      "output": 32768
+      "output": 32768,
+      "reasoning": true
     },
     {
       "name": "gemma-4-26b",
@@ -19,7 +20,8 @@
       "tools": false,
       "role": null,
       "context": 64000,
-      "output": 4096
+      "output": 4096,
+      "reasoning": false
     },
     {
       "name": "qwen-2-5-7b",
@@ -29,7 +31,8 @@
       "tools": false,
       "role": null,
       "context": 32000,
-      "output": 4096
+      "output": 4096,
+      "reasoning": false
     }
   ],
   "attestation_window_seconds": 600,

@@ -238,6 +238,24 @@ try:
     aud = open(f"{T}/auditor/evidence.jsonl").read()
     check("Auditor independently flagged the bad signer", "is not an enclave key this Auditor verified" in aud)
 
+    # 0.1.5: blocked tool definitions are hidden from tool models; effort removed for non-reasoning models.
+    tl = [{"type": "function", "function": {"name": n, "parameters": {"type": "object"}}}
+          for n in ("read", "execute", "webfetch", "openchamber_web", "shell")]
+    st, r = req("POST", f"{G}/v1/chat/completions", {"model": "glm-5-3", "messages": [{"role": "user", "content": "hi"}],
+                                                      "tools": tl, "reasoning_effort": "high"}, token=host_token)
+    last = req("GET", "http://127.0.0.1:18000/_seen")[1]["chat"][-1]["body"]
+    sent = sorted(t["function"]["name"] for t in last.get("tools") or [])
+    check("blocked tools (execute, webfetch, openchamber_web) never reach the model", st == 200 and sent == ["read", "shell"], sent)
+    c = r["choices"][0]["message"]["content"] if st == 200 else ""
+    check("footer names the hidden blocked tools", "blocked tools hidden: execute, webfetch, openchamber_web" in c, c[-300:])
+    check("GLM 5.3 keeps its effort setting", last.get("reasoning_effort") == "high", last.get("reasoning_effort"))
+    st, r = req("POST", f"{G}/v1/chat/completions", {"model": "qwen-2-5-7b", "messages": [{"role": "user", "content": "hi"}],
+                                                      "reasoning_effort": "high"}, token=host_token)
+    last = req("GET", "http://127.0.0.1:18000/_seen")[1]["chat"][-1]["body"]
+    c = r["choices"][0]["message"]["content"] if st == 200 else ""
+    check("effort removed for a model without reasoning", st == 200 and "reasoning_effort" not in last, last.keys())
+    check("footer says the effort was ignored", "effort 'high' ignored (no reasoning)" in c, c[-300:])
+
     # Venice's Flash behaviour: good signature when not streamed, gateway when streamed.
     urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18000/_mode", data=b"gateway_on_stream", method="POST"))
     st, r = req("POST", f"{G}/guard/selftest", None, token=host_token)
@@ -280,6 +298,21 @@ try:
     open(cp, "w").write("\n".join(lines) + "\n")
     ok, n, msg = evidence.verify(cp)
     check("tampering with one log line is detected", not ok and "line 4" in msg, msg)
+    # 0.1.5 lockdown: generated file passes its own check; the 0.1.4 file (no agent rules, no execute block) fails.
+    lk = os.path.join(ROOT, "host", "lockdown.py")
+    subprocess.run([PY, lk, "gen", models], stdout=open(f"{T}/lk.json", "w"), check=True)
+    r = subprocess.run([PY, lk, "check", f"{T}/lk.json"], capture_output=True, text=True)
+    check("new lockdown passes: every agent denies execute/web/gh/curl, asks for shell and edits", r.returncode == 0, r.stdout)
+    d = json.load(open(f"{T}/lk.json"))
+    check("lockdown sets web search to Off", d.get("websearch") is False)
+    old = dict(d); old.pop("agents"); old.pop("websearch")
+    old["permissions"] = old["permissions"][:1]
+    old["experimental"] = {"policies": [p for p in d["experimental"]["policies"]
+                                        if not p["resource"].startswith(("execute", "openchamber", "browser", "skill", "shell:gh", "shell:*curl", "shell:curl", "shell:git"))]}
+    json.dump(old, open(f"{T}/old.json", "w"))
+    r = subprocess.run([PY, lk, "check", f"{T}/old.json"], capture_output=True, text=True)
+    check("0.1.4-style lockdown is caught (execute not denied)", r.returncode == 1 and "execute * -> ask" in r.stdout, r.stdout[:400])
+    check("0.1.4-style lockdown is caught (web search not Off)", "websearch is not false" in r.stdout, r.stdout[:400])
     html_page = req("GET", f"{G}/guard/", raw=True)[1]
     check("status page renders", "ACSF Venice Guard" in html_page and "gemma-4-26b" in html_page)
 finally:

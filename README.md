@@ -1,4 +1,4 @@
-# ACSF Venice Guard 0.1.4
+# ACSF Venice Guard 0.1.5
 
 A local, fail-closed gateway between OpenCode/OpenChamber and Venice's TEE models. Every request goes to a model running in a verified hardware enclave. E2EE is permanently off so function calling keeps working, and every reply ends with a one-line verdict showing what was verified.
 
@@ -59,7 +59,7 @@ OpenChamber desktop -> OpenCode 2 (root-locked config; only provider = the Guard
 
 ## What was tested before delivery
 
-- `tests/run_local.py`: 51 checks against the mock Venice (which signs with a real secp256k1 key), all passing. They cover the full request flow, footers, streaming, pausing, persistence, all 16 guard tests, tool removal for chat-only models, debug-mode and wrong-nonce quotes, a reply signed by the wrong key, a gateway-made signature, a reused signature, gateway signatures only on streamed replies, a tampered log and the content guard.
+- `tests/run_local.py`: 60 checks against the mock Venice (which signs with a real secp256k1 key), all passing. They cover the full request flow, footers, streaming, pausing, persistence, all 16 guard tests, tool removal for chat-only models, debug-mode and wrong-nonce quotes, a reply signed by the wrong key, a gateway-made signature, a reused signature, gateway signatures only on streamed replies, a tampered log and the content guard.
 - `tests/run_containers.sh`: 20 checks on the real hardened images, all passing. The real engine must reject the mock's fake TDX quote, so the Guard must serve nothing and Venice must receive no chat. Also checked: socket-only Gate, read-only filesystems, zero capabilities, no key visible to the Gate or engine, engine collateral traffic going through the Auditor, both log chains intact and no content in any log.
 - The engine's own test suites at the pinned commits: 75/75 (proxy) and 260/260 (library).
 - Live against Venice (no key needed for these endpoints): the 0.1.2 engine fully attested GLM 5.3 Flash (DCAP UpToDate, 8 GPUs) and verified real replies from GLM 5.3 and GLM 5.3 Flash signed by their attested keys. The Auditor's Python check recovered the same keys. (Those Flash replies were not streamed; streamed Flash replies later failed in OpenChamber, see CHANGELOG 0.1.3.)

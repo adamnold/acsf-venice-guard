@@ -8,7 +8,7 @@ StartLimitBurst=5
 
 [Container]
 ContainerName=acsf-venice-guard-gate
-Image=localhost/acsf-venice-guard-gate:0.1.4
+Image=localhost/acsf-venice-guard-gate:0.1.5
 Pull=never
 Exec=python gate.py
 Environment=GATE_TCP=

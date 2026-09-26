@@ -39,7 +39,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from evidence import EvidenceLog  # noqa: E402
 
 log = logging.getLogger("gate")
-VERSION = "0.1.4"
+VERSION = "0.1.5"
 FOOTER_MARK = "[ACSF Guard]"
 FOOTER_RE = re.compile(r"\s*\[ACSF Guard\][^\n]*\s*$")
 E2EE_HEADER = re.compile(r"^x-venice-tee-", re.I)
@@ -49,6 +49,9 @@ def _read(path: str) -> str:
     with open(path, encoding="utf-8") as f:
         return f.read().strip()
 
+
+# Tools that reach the network or other sessions without the Guard. Never offered to a model.
+BLOCKED_TOOLS = frozenset({"execute", "webfetch", "websearch", "browser", "openchamber_web", "openchamber"})
 
 class Config:
     def __init__(self):
@@ -212,16 +215,35 @@ class Gate:
                                  stage="policy")
             tools_removed = len(body.get("tools") or []) + len(body.get("functions") or [])
         out = copy.deepcopy(body)
+        blocked_removed = []
+        if spec.get("tools", True) and isinstance(out.get("tools"), list):
+            # Second layer behind the OpenCode lockdown: the model is never told these
+            # tools exist, so it cannot try them (Code Mode's fetch got past webfetch once).
+            keep = []
+            for t in out["tools"]:
+                n = ((t or {}).get("function") or {}).get("name") or (t or {}).get("name") or ""
+                (blocked_removed if n in BLOCKED_TOOLS else keep).append(t if n not in BLOCKED_TOOLS else n)
+            out["tools"] = keep
         if not spec.get("tools", True):
             for k in ("tools", "tool_choice", "functions", "function_call", "parallel_tool_calls"):
                 out.pop(k, None)
+        effort_removed = None
+        if not spec.get("reasoning", True):
+            # OpenChamber shows an effort picker for every model. Models without
+            # reasoning would ignore it or reject it; the footer says it was removed.
+            for k in ("reasoning_effort", "reasoning", "thinking"):
+                if k in out:
+                    v = out.pop(k)
+                    effort_removed = effort_removed or (v.get("effort") if isinstance(v, dict) else v) or k
         stripped = self.strip_footers(out["messages"])
         for k in ("venice_parameters", "character_slug"):
             out.pop(k, None)
         out["venice_parameters"] = dict(self.cfg.venice_parameters)
         out["model"] = spec["venice"]
         meta = {"n_messages": len(msgs), "n_tools": len(body.get("tools") or []), "n_images": images,
-                "footers_stripped": stripped, "stream": body.get("stream") is True, "tools_removed": tools_removed}
+                "footers_stripped": stripped, "stream": body.get("stream") is True, "tools_removed": tools_removed,
+                "effort_removed": effort_removed,
+                "blocked_removed": blocked_removed}
         return name, out, meta
 
     # ---- engine / auditor calls ----------------------------------------
@@ -296,6 +318,10 @@ class Gate:
             mode = "" if spec.get("tools", True) else (
                 f" | chat only ({(meta or {}).get('tools_removed')} tool definitions removed)"
                 if (meta or {}).get("tools_removed") else " | chat only")
+            if (meta or {}).get("blocked_removed"):
+                mode += f" | blocked tools hidden: {', '.join(meta['blocked_removed'])}"
+            if (meta or {}).get("effort_removed"):
+                mode += f" | effort '{meta['effort_removed']}' ignored (no reasoning)"
             return (f"{FOOTER_MARK} PASS | {spec['label']} | TEE attested {fmt_age(att['age_s'])} ago "
                     f"(TDX {att.get('dcapStatus') or att.get('verificationLevel')}{gpu}) | reply signed by "
                     f"enclave key {short} ({kind}), checked twice | {where or 'provider ?'}{mode} | no E2EE")
@@ -418,7 +444,7 @@ class Gate:
         self.event({"type": "gate.request", "level": "info" if ok else "alert", "profile": profile, "model": name,
                     "venice_model": self.cfg.models[name]["venice"], "request_id": request_id,
                     "verdict": "pass" if ok else "fail", "ms": int((time.time() - t0) * 1000),
-                    **{k: meta.get(k) for k in ("n_messages", "n_tools", "n_images", "stream", "footers_stripped", "tools_removed")},
+                    **{k: meta.get(k) for k in ("n_messages", "n_tools", "n_images", "stream", "footers_stripped", "tools_removed", "effort_removed", "blocked_removed")},
                     "attestation": {k: att.get(k) for k in ("verificationLevel", "dcapStatus", "gpuVerified",
                                                              "gpuCount", "age_s")} if att else None,
                     "proof": {k: rc.get(k) for k in ("proofKind", "signatureKind", "provider", "upstreamModel",

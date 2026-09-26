@@ -1,4 +1,4 @@
-# Phase 2: Go Live (ACSF Venice Guard 0.1.4)
+# Phase 2: Go Live (ACSF Venice Guard 0.1.5)
 
 Run these steps on acsf-lp-lat7650 in Konsole. Each step says what you should see. If anything looks different, stop and send me the output. Nothing in these outputs contains your key or your chat content.
 
@@ -11,30 +11,31 @@ Your key, tokens and evidence logs stay where they are. Quit OpenChamber first (
 ```bash
 acsf-venice-guard stop
 mv ~/local-installs/acsf-venice-guard ~/local-installs/acsf-venice-guard-old-$(date +%s)
-cd ~/Downloads && sha256sum acsf-venice-guard-0.1.4.tar.gz
-tar -xzf acsf-venice-guard-0.1.4.tar.gz -C ~/local-installs
+cd ~/Downloads && sha256sum acsf-venice-guard-0.1.5.tar.gz
+tar -xzf acsf-venice-guard-0.1.5.tar.gz -C ~/local-installs
 cd ~/local-installs/acsf-venice-guard
 ./host/acsf-venice-guard install
 acsf-venice-guard start
 acsf-venice-guard lockdown
+acsf-venice-guard autostart on
 ```
 
 The sha256 must match the one I gave you in chat. `install` rebuilds all three images (a few minutes). `start` runs the self-test; then continue at Step 5 to check the output, and Step 7 for what `lockdown` shows. Skip Steps 1 to 4.
 
 ## Step 1: Unpack and verify the repo
 
-Download `acsf-venice-guard-0.1.4.tar.gz` to `~/Downloads`, then:
+Download `acsf-venice-guard-0.1.5.tar.gz` to `~/Downloads`, then:
 
 ```bash
 cd ~/Downloads
-sha256sum acsf-venice-guard-0.1.4.tar.gz
+sha256sum acsf-venice-guard-0.1.5.tar.gz
 ```
 
 The hash must match the one I gave you in chat. If it doesn't, stop.
 
 ```bash
 mkdir -p ~/local-installs
-tar -xzf acsf-venice-guard-0.1.4.tar.gz -C ~/local-installs
+tar -xzf acsf-venice-guard-0.1.5.tar.gz -C ~/local-installs
 cd ~/local-installs/acsf-venice-guard
 sudo dnf install -y podman libsecret git iproute curl python3
 ```
@@ -91,7 +92,7 @@ The self-test runs automatically and takes about 1 to 3 minutes. It has three pa
 What you should see:
 
 ```
-ACSF Venice Guard 0.1.4  READY   TEE-only, E2EE permanently off
+ACSF Venice Guard 0.1.5  READY   TEE-only, E2EE permanently off
   Self-test: pass   Evidence log: intact
   Refusal tests: 16/16 blocked as required
      ready  glm-5-3        GLM 5.3 (TEE)          ...
@@ -177,3 +178,27 @@ Both logs should say `OK ... chain intact`. The status page shows one row per re
 | Everything stopped after a reboot | Services start at login; KWallet must be unlocked | Log in, unlock KWallet, `acsf-venice-guard start` |
 
 To stop everything at any time, run `acsf-venice-guard stop`. OpenChamber then gets connection errors and sends nothing anywhere else.
+
+## OpenChamber settings checklist (checked 2026-09-26, OpenChamber 2.0.2)
+
+Leave these as listed. Nothing here needs changing except where marked.
+
+| Page | Setting |
+|---|---|
+| Chat | Generate Session Recap: OFF (changed; every recap is an extra paid request) |
+| Integrations | GitHub: disconnected (changed). Also run `gh auth logout` once. |
+| Routing | Auto mode OFF, "Ask me before risky actions" OFF (both send your prompt to OpenCode Zen) |
+| Voice | Local only |
+| Web search | Shows Off from 0.1.5 (set by the lockdown). The UI cannot change it. |
+| External Tunnel | Never start it |
+| Remote Instances | Add none |
+| Agents | Do not edit. The lockdown sets their permissions; UI edits cannot save. |
+| MCP, Plugins | Empty. Add nothing. |
+| Skills Catalog | Install nothing. The built-in Report skill is blocked by the lockdown. |
+
+## After upgrading to 0.1.5: two tests in a new GLM 5.3 chat
+
+1. `Fetch https://example.com and tell me its title.` Must fail: no page title, and no "Script fetch" step.
+2. `Run the date command.` OpenChamber must ask your permission first. Allow it once; it should print the date.
+
+If either behaves differently, stop and send a screenshot.

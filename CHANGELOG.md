@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.5 (2026-09-26)
+- Security fix: on 2026-09-26, GLM 5.3 got around the `webfetch` block through OpenCode's Code Mode (`execute`), which fetched https://example.com straight from the workstation. The fetch was not routed through Venice and no private data was sent, but the same path could have carried data out. Now blocked two ways:
+  - Lockdown: `execute`, `webfetch`, `websearch`, `browser`, `openchamber_web` and `openchamber` are hard-denied by policy. The Report skill and network shell commands (`gh`, `curl`, `wget`, `ssh`, `scp`, `rsync`, `nc`, `git push/fetch/pull/clone/remote`) are denied too.
+  - Gate: those tools' definitions are removed before a request reaches the model, so it is never told they exist. The footer lists them ("blocked tools hidden: ...").
+- Built-in agents (build, plan, general, explore) defaulted to Allow for shell and edits. The lockdown now sets their rules: everything asks, except local read/glob/grep and OpenChamber's local memory and notify tools, and the deny list comes last.
+- New `lockdown-check`, also run by `status` and before every `lockdown` install. It checks all 4 agents against 14 probes and refuses to install a file that fails.
+- The lockdown sets web search to Off, so Settings shows Off.
+- Reasoning effort: only GLM 5.3 supports it (none/low/medium/high, per Venice's model list). For Gemma and Qwen, the Gate removes the setting and the footer says "effort '...' ignored (no reasoning)".
+- New `autostart on|off`: starts the Guard, with its self-test, at login. `status` shows whether it is on.
+- Docs: OpenChamber settings checklist, plus two post-upgrade tests in `docs/phase-2-go-live.md`.
+- Tests: 60 local checks, all passing.
+
 ## 0.1.4 (2026-09-26)
 - Fix: removed `small_model` from the OpenCode lockdown (added late in 0.1.2). OpenCode 2 rejected the file with it, silently ignored the whole lockdown, and showed every provider it could find (OpenCode Zen, xAI). Background jobs now use the Guard's models anyway, since no other provider is allowed.
 - Verified on acsf-lp-lat7650 (0.1.3 plus this fix applied by hand): self-test READY, 16/16 guard tests, streamed PASS replies from GLM 5.3, Gemma 4 26B and Qwen 2.5 7B in OpenChamber, "12 tool definitions removed" on both chat-only models.

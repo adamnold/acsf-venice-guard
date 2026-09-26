@@ -8,7 +8,7 @@ StartLimitBurst=5
 
 [Container]
 ContainerName=acsf-venice-guard-engine
-Image=localhost/acsf-venice-guard-engine:0.1.4
+Image=localhost/acsf-venice-guard-engine:0.1.5
 Pull=never
 Network=acsf-core.network
 UserNS=keep-id:uid=1000,gid=1000

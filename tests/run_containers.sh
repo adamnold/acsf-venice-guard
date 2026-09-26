@@ -34,15 +34,15 @@ $P run -d --name ct-aud $H --userns keep-id:uid=10001,gid=10001 \
   -v "$T/conf/hop/gate:/run/secrets/hop-gate:ro" -v "$T/conf/hop/engine:/run/secrets/hop-engine:ro" \
   -v "$T/conf/hop/proxy:/run/secrets/hop-proxy:ro" -v "$T/conf/models.json:/etc/acsf/models.json:ro" \
   -v "$T/data/auditor:/data" -e VENICE_UPSTREAM=http://127.0.0.1:18000 -e ACSF_TEST_ALLOW_HTTP_UPSTREAM=1 \
-  -e PORT=18700 -e CONNECT_PORT=18701 localhost/acsf-venice-guard-auditor:0.1.4 python auditor.py >/dev/null
+  -e PORT=18700 -e CONNECT_PORT=18701 localhost/acsf-venice-guard-auditor:0.1.5 python auditor.py >/dev/null
 $P run -d --name ct-eng $H --userns keep-id:uid=1000,gid=1000 --env-file "$T/conf/hop/engine.env" \
   -e VENICE_BASE_URL=http://127.0.0.1:18700 -e PORT=18600 -e NO_PROXY=127.0.0.1 \
-  -v "$T/data/engine:/data" localhost/acsf-venice-guard-engine:0.1.4 >/dev/null
+  -v "$T/data/engine:/data" localhost/acsf-venice-guard-engine:0.1.5 >/dev/null
 $P run -d --name ct-gate $H --userns keep-id:uid=10001,gid=10001 \
   -v "$T/conf/hop/gate:/run/secrets/hop-gate:ro" -v "$T/conf/models.json:/etc/acsf/models.json:ro" \
   -v "$T/conf/opencode-host.token:/etc/acsf/tokens/host.token:ro" -v "$T/data/gate:/data" -v "$T/run/gate:/run/acsf" \
   -e AUDITOR_URL=http://127.0.0.1:18700 -e AUDITOR_CONNECT=127.0.0.1:18701 -e ENGINE_URL=http://127.0.0.1:18600 \
-  -e GATE_TCP= localhost/acsf-venice-guard-gate:0.1.4 python gate.py >/dev/null
+  -e GATE_TCP= localhost/acsf-venice-guard-gate:0.1.5 python gate.py >/dev/null
 
 echo "Waiting for the self-test with the real engine..."
 S="$T/run/gate/gate.sock"
