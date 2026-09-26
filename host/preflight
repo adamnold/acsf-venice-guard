@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# ACSF Venice Guard preflight. Runs before each container starts (ExecStartPre).
+# Any failure here stops that container, and systemd's BindsTo then stops the
+# Gate, so OpenCode gets "connection refused" instead of an unchecked path.
+set -euo pipefail
+COMPONENT="${1:?component}"
+CONF="$HOME/.config/acsf-venice-guard"
+RUN="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR unset}/acsf-venice-guard"
+LOCK="$CONF/images.lock"
+fail() { echo "ACSF preflight ($COMPONENT): $*" >&2; exit 1; }
+
+umask 077
+# Each component gets its own runtime folder, so the Gate's socket folder can
+# never contain the Auditor's key file.
+mkdir -p "$RUN/$COMPONENT" "$HOME/.local/share/acsf-venice-guard/$COMPONENT"
+chmod 700 "$RUN" "$RUN/$COMPONENT"
+
+[ -f "$LOCK" ] || fail "no images.lock; run: acsf-venice-guard install"
+
+# 1. The image about to run is exactly the one the installer built.
+want=$(awk -v c="$COMPONENT" '$1==c {print $2}' "$LOCK")
+tag=$(awk -v c="$COMPONENT" '$1==c {print $3}' "$LOCK")
+[ -n "$want" ] || fail "no image recorded for $COMPONENT"
+have=$(podman image inspect --format '{{.Id}}' "$tag" 2>/dev/null) || fail "image $tag is missing"
+[ "$have" = "$want" ] || fail "image $tag changed since install (have ${have:0:12}, want ${want:0:12}). Refusing to start."
+
+# 2. The model allowlist is exactly the one the installer recorded.
+want_models=$(awk '$1=="models.json" {print $2}' "$LOCK")
+have_models=$(sha256sum "$CONF/models.json" | cut -d' ' -f1)
+[ "$have_models" = "$want_models" ] || fail "models.json changed since install. Refusing to start. Re-run the installer if the change is intended."
+
+# 3. Secrets present with private permissions.
+for f in hop/gate hop/engine hop/proxy hop/engine.env opencode-host.token; do
+  [ -s "$CONF/$f" ] || fail "missing $CONF/$f; run: acsf-venice-guard install"
+  perm=$(stat -c %a "$CONF/$f")
+  [ "$perm" = "600" ] || fail "$CONF/$f has permissions $perm, expected 600"
+done
+
+# 4. The Auditor alone gets the Venice key, fetched from KWallet into RAM.
+if [ "$COMPONENT" = auditor ]; then
+  command -v secret-tool >/dev/null || fail "secret-tool not installed (sudo dnf install libsecret)"
+  key=$(secret-tool lookup service acsf-venice-guard account venice-api-key 2>/dev/null || true)
+  [ -n "$key" ] || fail "no Venice API key in KWallet (is the wallet unlocked?). Run: acsf-venice-guard set-key"
+  printf '%s' "$key" > "$RUN/auditor/venice-api-key"
+  chmod 600 "$RUN/auditor/venice-api-key"
+  unset key
+fi
+exit 0

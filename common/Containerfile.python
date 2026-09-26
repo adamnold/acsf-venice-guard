@@ -1,0 +1,13 @@
+# Shared by the Gate and the Auditor. Build context: the project root.
+ARG PYTHON_IMAGE
+FROM ${PYTHON_IMAGE}
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin acsf
+COPY common/requirements.txt /tmp/requirements.txt
+RUN pip install --root-user-action=ignore --disable-pip-version-check --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/requirements.txt && rm /tmp/requirements.txt
+ARG COMPONENT
+COPY common/evidence.py /app/
+COPY ${COMPONENT}/ /app/
+RUN python -m compileall -q /app && chmod -R a+rX,go-w /app && mkdir -p /data && chown acsf:acsf /data
+USER 10001
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1

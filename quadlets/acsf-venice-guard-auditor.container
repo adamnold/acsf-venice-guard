@@ -1,0 +1,37 @@
+[Unit]
+Description=ACSF Venice Guard - Auditor (the only part with internet access and the only holder of the Venice key)
+After=network-online.target
+# Stop retrying after 5 failed starts in 2 minutes instead of looping forever.
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Container]
+ContainerName=acsf-venice-guard-auditor
+Image=localhost/acsf-venice-guard-auditor:0.1.4
+Pull=never
+Exec=python auditor.py
+Network=acsf-core.network
+Network=acsf-egress.network
+UserNS=keep-id:uid=10001,gid=10001
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+# The Venice key: read from KWallet by the preflight step at every start and
+# held only in RAM (XDG_RUNTIME_DIR is tmpfs). Never written to disk.
+Volume=%t/acsf-venice-guard/auditor/venice-api-key:/run/secrets/venice-api-key:ro,z
+Volume=%h/.config/acsf-venice-guard/hop/gate:/run/secrets/hop-gate:ro,z
+Volume=%h/.config/acsf-venice-guard/hop/engine:/run/secrets/hop-engine:ro,z
+Volume=%h/.config/acsf-venice-guard/hop/proxy:/run/secrets/hop-proxy:ro,z
+Volume=%h/.config/acsf-venice-guard/models.json:/etc/acsf/models.json:ro,z
+Volume=%h/.local/share/acsf-venice-guard/auditor:/data:Z
+Label=app=acsf-venice-guard
+PodmanArgs=--pids-limit=128 --memory=512m
+
+[Service]
+ExecStartPre=%h/.local/libexec/acsf-venice-guard/preflight auditor
+ExecStopPost=/usr/bin/rm -f %t/acsf-venice-guard/auditor/venice-api-key
+Restart=on-failure
+RestartSec=5
+
+# No [Install] section on purpose: the Guard starts only when you run
+# `acsf-venice-guard start`, never silently at login.

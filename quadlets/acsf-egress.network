@@ -1,0 +1,4 @@
+# The Auditor's way out. Only the Auditor joins this network.
+[Network]
+NetworkName=acsf-egress
+Label=app=acsf-venice-guard

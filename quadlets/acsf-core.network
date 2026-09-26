@@ -1,0 +1,5 @@
+# Internal-only network: Gate, Engine and Auditor. No route to the internet.
+[Network]
+NetworkName=acsf-core
+Internal=true
+Label=app=acsf-venice-guard

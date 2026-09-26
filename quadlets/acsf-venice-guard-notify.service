@@ -1,0 +1,11 @@
+[Unit]
+Description=ACSF Venice Guard - desktop alerts from the evidence log
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/libexec/acsf-venice-guard/notify.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

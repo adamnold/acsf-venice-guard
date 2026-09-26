@@ -1,0 +1,417 @@
+#!/usr/bin/env bash
+# ACSF Venice Guard - command line.
+#   acsf-venice-guard install        build pinned images, create tokens, install services
+#   acsf-venice-guard set-key        store the Venice API key in KWallet (typed, never echoed)
+#   acsf-venice-guard start|stop|restart
+#   acsf-venice-guard status         one-screen summary of every model and check
+#   acsf-venice-guard selftest       re-run the full self-test now
+#   acsf-venice-guard resume MODEL   un-pause a model after you have reviewed why it paused
+#   acsf-venice-guard isolation      prove the network layout (who can reach what)
+#   acsf-venice-guard verify-log     check both evidence logs' hash chains
+#   acsf-venice-guard lockdown       install the OpenCode lockdown for the allowlisted models (uses sudo)
+#   acsf-venice-guard survey         re-test every Venice TEE model (one fixed test prompt each)
+#   acsf-venice-guard export-bundle  write an offline installer for another workstation
+#   acsf-venice-guard install --from-bundle FILE   install from that bundle, no downloads
+#   acsf-venice-guard open           open the status page
+#   acsf-venice-guard logs [gate|engine|auditor]
+#   acsf-venice-guard uninstall      remove services and images (keeps logs and KWallet key)
+set -euo pipefail
+
+SRC_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+CONF="$HOME/.config/acsf-venice-guard"
+DATA="$HOME/.local/share/acsf-venice-guard"
+LIBEXEC="$HOME/.local/libexec/acsf-venice-guard"
+QUADLET_DIR="$HOME/.config/containers/systemd"
+UNIT_DIR="$HOME/.config/systemd/user"
+URL="http://127.0.0.1:8484"
+SERVICES=(acsf-venice-guard-auditor acsf-venice-guard-engine acsf-venice-guard-gate)
+
+bold() { printf '\033[1m%s\033[0m\n' "$*"; }
+ok()   { printf '  \033[32mOK\033[0m   %s\n' "$*"; }
+bad()  { printf '  \033[31mFAIL\033[0m %s\n' "$*"; }
+die()  { printf '\033[31mError:\033[0m %s\n' "$*" >&2; exit 1; }
+token() { cat "$CONF/opencode-host.token"; }
+
+need() {
+  local missing=()
+  for c in podman secret-tool curl git sha256sum python3 systemctl ss; do
+    command -v "$c" >/dev/null || missing+=("$c")
+  done
+  [ -x /usr/lib/systemd/systemd-socket-proxyd ] || missing+=("systemd-socket-proxyd")
+  if [ ${#missing[@]} -gt 0 ]; then
+    die "missing: ${missing[*]}. On Fedora: sudo dnf install podman libsecret curl git python3 iproute"
+  fi
+}
+
+fetch_engine() {
+  # shellcheck disable=SC1091
+  source "$SRC_DIR/pins.env"
+  local d="$SRC_DIR/build/engine-src" v="$SRC_DIR/vendor/engine-src.tar.gz"
+  bold "Preparing the verification engine source (pinned)"
+  rm -rf "$d"; mkdir -p "$SRC_DIR/build"
+  if [ -f "$v" ]; then
+    # Shipped inside this release: no GitHub needed. The hash is checked first.
+    [ "$(sha256sum "$v" | cut -d' ' -f1)" = "$ENGINE_SRC_SHA256" ] || die "vendored engine source hash mismatch"
+    tar -xzf "$v" -C "$SRC_DIR/build" || die "could not unpack the vendored engine source"
+    ok "jooray/venice-e2ee-proxy ${ENGINE_COMMIT:0:12} + venice-e2ee ${ENGINE_LIB_COMMIT:0:12} (bundled copy, sha256 verified)"
+  else
+    git -c advice.detachedHead=false clone -q "$ENGINE_REPO" "$d" || die "could not clone $ENGINE_REPO"
+    git -C "$d" -c advice.detachedHead=false checkout -q "$ENGINE_COMMIT" || die "pinned engine commit not found"
+    git -C "$d" submodule -q update --init || die "could not fetch the engine library"
+    [ "$(git -C "$d" rev-parse HEAD)" = "$ENGINE_COMMIT" ] || die "engine commit mismatch"
+    [ "$(git -C "$d/venice-e2ee" rev-parse HEAD)" = "$ENGINE_LIB_COMMIT" ] || die "engine library commit mismatch"
+    ok "jooray/venice-e2ee-proxy ${ENGINE_COMMIT:0:12} + venice-e2ee ${ENGINE_LIB_COMMIT:0:12} (verified by commit hash)"
+    rm -rf "$d/.git" "$d/venice-e2ee/.git"
+  fi
+  # Source must be world-readable inside the image (the engine runs as "node",
+  # not root). Nothing secret is in here; it is public code.
+  chmod -R u+rwX,go+rX,go-w "$d"
+}
+
+build_images() {
+  # shellcheck disable=SC1091
+  source "$SRC_DIR/pins.env"
+  bold "Pulling pinned base images (by digest)"
+  podman pull -q "$NODE_IMAGE" >/dev/null || die "could not pull $NODE_IMAGE"
+  ok "node 24-slim @sha256:${NODE_IMAGE##*@sha256:}"
+  podman pull -q "$PYTHON_IMAGE" >/dev/null || die "could not pull $PYTHON_IMAGE"
+  ok "python 3.13-slim @sha256:${PYTHON_IMAGE##*@sha256:}"
+  bold "Building images (a few minutes the first time)"
+  (cd "$SRC_DIR" && podman build -q --pull=never -f engine/Containerfile --build-arg NODE_IMAGE="$NODE_IMAGE" \
+      -t "localhost/acsf-venice-guard-engine:$ACSF_VERSION" . >/dev/null) || die "engine build failed"
+  ok "engine"
+  for c in auditor gate; do
+    (cd "$SRC_DIR" && podman build -q --pull=never -f common/Containerfile.python --build-arg PYTHON_IMAGE="$PYTHON_IMAGE" \
+        --build-arg COMPONENT="$c" -t "localhost/acsf-venice-guard-$c:$ACSF_VERSION" . >/dev/null) || die "$c build failed"
+    ok "$c"
+  done
+  bold "Smoke-testing each image as its real, unprivileged user"
+  local R="podman run --rm --network none --read-only --cap-drop=ALL"
+  $R --user node "localhost/acsf-venice-guard-engine:$ACSF_VERSION" sh -c \
+    'test -z "$(find /app ! -perm -o=r -print -quit)" && node -e "require(\"/app/package.json\");require(\"/app/venice-e2ee/package.json\")" && node --check dist/acsf-engine.js' \
+    || die "engine image failed its smoke test (files not readable or entry point broken)"
+  ok "engine: every file readable by the runtime user, entry point parses"
+  for c in auditor gate; do
+    $R --user 10001 "localhost/acsf-venice-guard-$c:$ACSF_VERSION" sh -c \
+      "test -z \"\$(find /app ! -perm -o=r -print -quit)\" && python -c 'import aiohttp, evidence, $c'" \
+      || die "$c image failed its smoke test"
+    ok "$c: every file readable by the runtime user, code imports"
+  done
+  record_images
+}
+
+record_images() {
+  # shellcheck disable=SC1091
+  source "$SRC_DIR/pins.env"
+  (
+  umask 077
+  : > "$CONF/images.lock.new"
+  for c in engine auditor gate; do
+    local tag="localhost/acsf-venice-guard-$c:$ACSF_VERSION"
+    echo "$c $(podman image inspect --format '{{.Id}}' "$tag") $tag" >> "$CONF/images.lock.new"
+  done
+  echo "models.json $(sha256sum "$CONF/models.json" | cut -d' ' -f1)" >> "$CONF/images.lock.new"
+  mv "$CONF/images.lock.new" "$CONF/images.lock"
+  )
+  ok "image IDs recorded in $CONF/images.lock"
+}
+
+make_tokens() {
+  umask 077
+  mkdir -p "$CONF/hop"
+  chmod 700 "$CONF" "$CONF/hop"
+  for f in gate engine proxy; do
+    [ -s "$CONF/hop/$f" ] || python3 -c 'import secrets;print(secrets.token_hex(32))' > "$CONF/hop/$f"
+  done
+  [ -s "$CONF/opencode-host.token" ] || python3 -c 'import secrets;print(secrets.token_hex(32))' > "$CONF/opencode-host.token"
+  printf 'VENICE_API_KEY=%s\nHTTPS_PROXY=http://engine:%s@acsf-venice-guard-auditor:8701\n' \
+    "$(cat "$CONF/hop/engine")" "$(cat "$CONF/hop/proxy")" > "$CONF/hop/engine.env"
+  chmod 600 "$CONF"/hop/* "$CONF/opencode-host.token"
+  ok "per-component tokens in $CONF/hop (0600)"
+}
+
+load_bundle() {
+  # Offline install: images come from a bundle made by "export-bundle" on a
+  # machine that built them. Their IDs must match the bundle's manifest.
+  local f="$1" t
+  [ -f "$f" ] || die "bundle not found: $f"
+  t=$(mktemp -d)
+  tar -xf "$f" -C "$t" || die "could not unpack the bundle"
+  (cd "$t" && sha256sum -c --quiet MANIFEST.sha256) || die "bundle contents do not match its manifest"
+  bold "Loading images from the bundle (no downloads)"
+  podman load -q -i "$t/images.tar" >/dev/null || die "podman load failed"
+  while read -r c id tag; do
+    [ "$c" = models.json ] && continue
+    [ "$(podman image inspect --format '{{.Id}}' "$tag" 2>/dev/null)" = "$id" ] || die "$c image ID does not match the bundle"
+    ok "$c ${id:0:12}"
+  done < "$t/images.lock"
+  rm -rf "$t"
+}
+
+cmd_install() {
+  need
+  local bundle=""
+  if [ "${1:-}" = "--from-bundle" ]; then bundle="${2:-}"; [ -n "$bundle" ] || die "usage: install --from-bundle FILE"; fi
+  bold "ACSF Venice Guard installer"
+  mkdir -p "$CONF" "$DATA"/{gate,engine,auditor} "$LIBEXEC" "$QUADLET_DIR" "$UNIT_DIR" "$HOME/.local/bin"
+  chmod 700 "$CONF" "$DATA"
+  install -m 600 "$SRC_DIR/config/models.json" "$CONF/models.json"
+  make_tokens
+  umask 022   # tokens above are private; everything built below is not
+  if [ -n "$bundle" ]; then load_bundle "$bundle"; record_images; else fetch_engine; build_images; fi
+  bold "Installing services"
+  install -m 755 "$SRC_DIR/host/preflight" "$LIBEXEC/preflight"
+  install -m 755 "$SRC_DIR/host/notify.py" "$LIBEXEC/notify.py"
+  install -m 755 "$SRC_DIR/common/evidence.py" "$LIBEXEC/evidence.py"
+  install -m 755 "$SRC_DIR/host/acsf-venice-guard" "$LIBEXEC/acsf-venice-guard"
+  install -m 644 "$SRC_DIR/pins.env" "$LIBEXEC/pins.env"
+  install -m 644 "$SRC_DIR/tools/survey.mjs" "$LIBEXEC/survey.mjs"
+  ln -sf "$LIBEXEC/acsf-venice-guard" "$HOME/.local/bin/acsf-venice-guard"
+  for f in "$SRC_DIR"/quadlets/*.container "$SRC_DIR"/quadlets/*.network; do install -m 644 "$f" "$QUADLET_DIR/"; done
+  for f in "$SRC_DIR"/quadlets/*.socket "$SRC_DIR"/quadlets/*.service; do install -m 644 "$f" "$UNIT_DIR/"; done
+  systemctl --user daemon-reload
+  for s in "${SERVICES[@]}"; do
+    systemctl --user list-unit-files "$s.service" >/dev/null 2>&1 || die "Quadlet did not generate $s.service"
+  done
+  ok "Quadlet generated: ${SERVICES[*]}"
+  systemctl --user enable --now acsf-venice-guard-proxy.socket >/dev/null
+  systemctl --user enable --now acsf-venice-guard-notify.service >/dev/null
+  systemctl --user restart acsf-venice-guard-notify.service   # pick up a new notify.py
+  ok "loopback endpoint 127.0.0.1:8484 and desktop alerts enabled"
+  echo
+  bold "Installed. Next:"
+  echo "  1. acsf-venice-guard set-key     (paste the new Venice key into the hidden prompt)"
+  echo "  2. acsf-venice-guard start       (starts all three containers; self-test runs automatically)"
+  echo "  3. acsf-venice-guard status"
+}
+
+cmd_set_key() {
+  command -v secret-tool >/dev/null || die "install libsecret first: sudo dnf install libsecret"
+  echo "Paste your Venice API key at the prompt below. Nothing will be shown as you paste."
+  echo "It goes straight into KWallet. Never paste it into Codex, OpenCode or any chat."
+  secret-tool store --label='ACSF Venice Guard' service acsf-venice-guard account venice-api-key
+  local k
+  k=$(secret-tool lookup service acsf-venice-guard account venice-api-key || true)
+  [ -n "$k" ] || die "the key did not save; is KWallet running and unlocked?"
+  ok "stored in KWallet (${#k} characters). It is only ever read by the Auditor's preflight."
+  unset k
+}
+
+cmd_start() {
+  systemctl --user reset-failed "${SERVICES[@]/%/.service}" 2>/dev/null || true
+  systemctl --user start acsf-venice-guard-gate.service
+  systemctl --user start acsf-venice-guard-proxy.socket
+  echo "Starting. The self-test runs automatically; watching it:"
+  for _ in $(seq 1 90); do
+    s=$(curl -s -m 3 "$URL/guard/status.json" 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["selftest"]["state"])' 2>/dev/null || echo starting)
+    case "$s" in pass|partial|fail) break;; esac
+    for u in "${SERVICES[@]}"; do
+      if systemctl --user is-failed -q "$u" || systemctl --user show -p SubState --value "$u" | grep -q auto-restart; then
+        echo; bad "$u is failing to start"; echo "    See why: acsf-venice-guard logs ${u#acsf-venice-guard-}"; return 1
+      fi
+    done
+    printf '.'; sleep 2
+  done
+  echo; cmd_status
+}
+
+cmd_stop() { systemctl --user stop acsf-venice-guard-proxy.socket acsf-venice-guard-proxy.service "${SERVICES[@]/%/.service}" 2>/dev/null || true; ok "stopped"; }
+
+cmd_status() {
+  local j
+  if ! j=$(curl -s -m 5 "$URL/guard/status.json"); then
+    bad "Gate not reachable on $URL"
+    for s in "${SERVICES[@]}"; do printf '    %-28s %s\n' "$s" "$(systemctl --user is-active "$s" 2>/dev/null || true)"; done
+    echo "    See why: acsf-venice-guard logs gate   (or engine / auditor)"
+    return 1
+  fi
+  python3 - "$j" <<'PY'
+import json, sys, time
+s = json.loads(sys.argv[1])
+c = {"READY": "\033[32m", "DEGRADED": "\033[33m", "NOT READY": "\033[31m"}[s["overall"]]
+print(f"\033[1mACSF Venice Guard {s['version']}\033[0m  {c}{s['overall']}\033[0m   TEE-only, E2EE permanently off")
+print(f"  Self-test: {s['selftest']['state']}   Evidence log: {'intact' if s['log_integrity']['ok'] else 'BROKEN'}")
+neg = s["selftest"].get("negatives") or []
+if neg:
+    print(f"  Refusal tests: {sum(t['ok'] for t in neg)}/{len(neg)} blocked as required")
+for n, m in s["models"].items():
+    st = "PAUSED" if m["paused"] else ("ready" if m["ready"] else m["selftest"]["state"])
+    col = "\033[32m" if st == "ready" else "\033[31m"
+    last = m.get("last") or {}
+    lt = f"last {last['verdict']} {int(time.time() - last['at'])}s ago" if last else "no replies yet"
+    print(f"  {col}{st:>8}\033[0m  {n:<14} {m['label']:<22} {lt}")
+    for x in m["selftest"].get("steps", []):
+        if not x["ok"]:
+            print(f"            failed: {x['step']}: {x['detail']}")
+    if m["paused"]:
+        print(f"            paused: {m['paused']['stage']}: {m['paused']['reason']}")
+        print(f"            after review: acsf-venice-guard resume {n}")
+print(f"  Status page: http://127.0.0.1:8484/guard/")
+PY
+}
+
+cmd_selftest() {
+  curl -s -m 600 -X POST -H "Authorization: Bearer $(token)" "$URL/guard/selftest" >/dev/null || die "Gate not reachable"
+  cmd_status
+}
+
+cmd_resume() {
+  local m="${1:?usage: acsf-venice-guard resume MODEL}"
+  echo "Resuming $m. Only do this after you have read why it paused (acsf-venice-guard status)."
+  curl -s -m 10 -X POST -H "Authorization: Bearer $(token)" "$URL/guard/resume?model=$m"; echo
+}
+
+cmd_verify_log() {
+  python3 - "$LIBEXEC" "$DATA" <<'PY'
+import sys, os
+sys.path.insert(0, sys.argv[1])
+import evidence
+for p in ("gate/evidence.jsonl", "auditor/auditor-evidence.jsonl"):
+    ok, n, msg = evidence.verify(os.path.join(sys.argv[2], p))
+    print(("  \033[32mOK\033[0m   " if ok else "  \033[31mFAIL\033[0m ") + f"{p}: {msg}")
+PY
+}
+
+cmd_isolation() {
+  bold "Network isolation checks"
+  local P=podman
+  # Engine: no direct internet, even with its proxy setting removed.
+  if $P exec acsf-venice-guard-engine node -e "fetch('https://example.com',{signal:AbortSignal.timeout(6000)}).then(()=>process.exit(0),()=>process.exit(1))" \
+       >/dev/null 2>&1; then bad "engine can reach example.com (should be refused by the Auditor)"; else ok "engine -> example.com refused (Auditor allowlist)"; fi
+  if $P exec -e NODE_USE_ENV_PROXY=0 -e HTTPS_PROXY= acsf-venice-guard-engine node -e "fetch('https://api.venice.ai',{signal:AbortSignal.timeout(6000)}).then(()=>process.exit(0),()=>process.exit(1))" \
+       >/dev/null 2>&1; then bad "engine reached api.venice.ai directly"; else ok "engine has no direct internet route"; fi
+  if $P exec acsf-venice-guard-gate python -c "import socket;socket.create_connection(('1.1.1.1',443),5)" >/dev/null 2>&1; then
+    bad "gate has an internet route"; else ok "gate has no internet route"; fi
+  if $P exec acsf-venice-guard-gate python -c "import socket;socket.create_connection(('api.venice.ai',443),5)" >/dev/null 2>&1; then
+    bad "gate reached api.venice.ai"; else ok "gate cannot reach Venice directly"; fi
+  if $P exec acsf-venice-guard-auditor python -c "import socket;socket.create_connection(('api.venice.ai',443),8)" >/dev/null 2>&1; then
+    ok "auditor reaches api.venice.ai"; else bad "auditor cannot reach api.venice.ai"; fi
+  if $P exec acsf-venice-guard-gate sh -c 'test -e /run/secrets/venice-api-key' 2>/dev/null; then bad "gate can see the Venice key"; else ok "gate cannot see the Venice key"; fi
+  if $P exec acsf-venice-guard-engine sh -c 'test -e /run/secrets/venice-api-key' 2>/dev/null; then bad "engine can see the Venice key"; else ok "engine cannot see the Venice key"; fi
+  local l
+  l=$(ss -Hltn 'sport = :8484' | awk '{print $4}' | sort -u | tr '\n' ' ')
+  if [ "$l" = "127.0.0.1:8484 " ]; then ok "8484 listens on 127.0.0.1 only"; else bad "8484 listening on: ${l:-nothing}"; fi
+  if ss -Hltn | awk '{print $4}' | grep -Eq ':(8600|8700|8701)$'; then bad "an internal port is exposed on the host"; else ok "engine/auditor ports not exposed on the host"; fi
+}
+
+cmd_lockdown() {
+  local f="$HOME/.config/opencode/opencode.jsonc" tmp
+  tmp=$(mktemp)
+  python3 - "$CONF/models.json" > "$tmp" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+models = {}
+for x in m["models"]:
+    models[x["name"]] = {"name": x["label"], "limit": {"context": x["context"], "output": x["output"]},
+                         "capabilities": {"tools": x.get("tools", True), "input": ["text", "image"] if x["vision"] else ["text"],
+                                          "output": ["text"]}}
+default = next(x["name"] for x in m["models"] if x.get("role") == "default")
+cfg = {
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {"acsf-venice-guard": {
+      "name": "ACSF Venice Guard", "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {"baseURL": "http://127.0.0.1:8484/v1",
+                   "apiKey": "{file:~/.config/acsf-venice-guard/opencode-host.token}"},
+      "models": models}},
+  "model": f"acsf-venice-guard/{default}",
+  "share": "disabled", "update": "disable",
+  "permissions": [{"action": "*", "resource": "*", "effect": "ask"}],
+  "experimental": {"policies": [
+      {"action": "provider.use", "resource": "*", "effect": "deny"},
+      {"action": "provider.use", "resource": "acsf-venice-guard", "effect": "allow"},
+      {"action": "permission", "resource": "webfetch:*", "effect": "deny"},
+      {"action": "permission", "resource": "websearch:*", "effect": "deny"},
+      {"action": "permission", "resource": "edit:*opencode.json*", "effect": "deny"},
+      {"action": "permission", "resource": "edit:*/.opencode/*", "effect": "deny"},
+      {"action": "permission", "resource": "edit:*acsf-venice-guard*", "effect": "deny"},
+      {"action": "permission", "resource": "shell:sudo *", "effect": "deny"},
+      {"action": "permission", "resource": "shell:rm -rf *", "effect": "deny"},
+      {"action": "permission", "resource": "shell:*acsf-venice-guard*", "effect": "deny"},
+      {"action": "permission", "resource": "shell:*secret-tool*", "effect": "deny"},
+      {"action": "permission", "resource": "shell:podman *", "effect": "deny"},
+      {"action": "permission", "resource": "shell:systemctl *", "effect": "deny"},
+      {"action": "permission", "resource": "read:*acsf-venice-guard*", "effect": "deny"}]}}
+print(json.dumps(cfg, indent=2))
+PY
+  echo "New lockdown (tools and vision only where the model supports them):"
+  python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print('  models:', ', '.join(d['providers']['acsf-venice-guard']['models']))" "$tmp"
+  echo "Quit OpenChamber first. sudo will ask for your password."
+  [ -f "$f" ] && cp "$f" "$CONF/opencode.jsonc.before-lockdown" && ok "previous lockdown saved to $CONF/opencode.jsonc.before-lockdown"
+  sudo chattr -i "$f"
+  sudo install -o root -g root -m 644 "$tmp" "$f"
+  sudo chattr +i "$f"
+  rm -f "$tmp"
+  if lsattr "$f" | awk '{print $1}' | grep -q i; then ok "lockdown installed, root-owned and immutable"; else bad "immutable flag not set"; fi
+  echo "  If OpenChamber reports a config error, restore the previous file with:"
+  echo "  sudo chattr -i $f && sudo install -o root -g root -m 644 $CONF/opencode.jsonc.before-lockdown $f && sudo chattr +i $f"
+}
+
+cmd_survey() {
+  # shellcheck disable=SC1091
+  source "$LIBEXEC/pins.env" 2>/dev/null || source "$SRC_DIR/pins.env"
+  local script="$LIBEXEC/survey.mjs"; [ -f "$script" ] || script="$SRC_DIR/tools/survey.mjs"
+  bold "Surveying every Venice TEE model (outside the Guard; one fixed test prompt each, never your content)"
+  echo "Takes 5-10 minutes. The key goes from KWallet straight into a throwaway container."
+  mkdir -p "$DATA/surveys"
+  local out="$DATA/surveys/survey-$(date +%Y%m%d-%H%M%S).txt"
+  secret-tool lookup service acsf-venice-guard account venice-api-key | \
+    podman run --rm -i --read-only --tmpfs /tmp --cap-drop=ALL --security-opt no-new-privileges \
+      -e RECEIPT_ANCHOR_STORE=/tmp/a.json -v "$script:/survey.mjs:ro,z" \
+      "localhost/acsf-venice-guard-engine:$ACSF_VERSION" node /survey.mjs 2>/dev/null | tee "$out"
+  echo; ok "saved to $out"
+}
+
+cmd_export_bundle() {
+  # shellcheck disable=SC1091
+  source "$LIBEXEC/pins.env" 2>/dev/null || source "$SRC_DIR/pins.env"
+  [ -f "$CONF/images.lock" ] || die "nothing installed here yet"
+  local t out="$HOME/acsf-venice-guard-$ACSF_VERSION-offline-bundle.tar"
+  t=$(mktemp -d)
+  bold "Writing the offline bundle (images + release, no secrets)"
+  while read -r c id tag; do
+    [ "$c" = models.json ] && continue
+    [ "$(podman image inspect --format '{{.Id}}' "$tag")" = "$id" ] || die "$c image changed since install; reinstall first"
+  done < "$CONF/images.lock"
+  podman save -q -o "$t/images.tar" localhost/acsf-venice-guard-{engine,auditor,gate}:"$ACSF_VERSION" || die "podman save failed"
+  cp "$CONF/images.lock" "$t/images.lock"
+  (cd "$t" && sha256sum images.tar images.lock > MANIFEST.sha256)
+  tar -cf "$out" -C "$t" images.tar images.lock MANIFEST.sha256
+  rm -rf "$t"
+  ok "$out ($(du -h "$out" | cut -f1))"
+  echo "sha256: $(sha256sum "$out" | cut -d' ' -f1)"
+  echo "Contains no key and no tokens. On the other workstation, with the same release unpacked:"
+  echo "  ./host/acsf-venice-guard install --from-bundle ~/$(basename "$out")"
+}
+
+cmd_logs() { journalctl --user -u "acsf-venice-guard-${1:-gate}.service" -n 80 --no-pager; }
+
+cmd_uninstall() {
+  cmd_stop
+  systemctl --user disable --now acsf-venice-guard-proxy.socket acsf-venice-guard-notify.service 2>/dev/null || true
+  rm -f "$QUADLET_DIR"/acsf-*.container "$QUADLET_DIR"/acsf-*.network "$UNIT_DIR"/acsf-venice-guard-*
+  systemctl --user daemon-reload
+  # shellcheck disable=SC1091
+  source "$LIBEXEC/pins.env" 2>/dev/null || source "$SRC_DIR/pins.env"
+  podman rmi -f localhost/acsf-venice-guard-{engine,auditor,gate}:"$ACSF_VERSION" >/dev/null 2>&1 || true
+  ok "services and images removed. Kept: $DATA (evidence logs), $CONF (tokens), KWallet key."
+}
+
+case "${1:-}" in
+  install) shift; cmd_install "$@" ;;
+  survey) cmd_survey ;;
+  export-bundle) cmd_export_bundle ;;
+  set-key) cmd_set_key ;;
+  start) cmd_start ;;
+  stop) cmd_stop ;;
+  restart) cmd_stop; cmd_start ;;
+  status) cmd_status ;;
+  selftest) cmd_selftest ;;
+  resume) shift; cmd_resume "$@" ;;
+  isolation) cmd_isolation ;;
+  verify-log) cmd_verify_log ;;
+  lockdown) cmd_lockdown ;;
+  open) xdg-open "$URL/guard/" >/dev/null 2>&1 & ;;
+  logs) shift; cmd_logs "$@" ;;
+  uninstall) cmd_uninstall ;;
+  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

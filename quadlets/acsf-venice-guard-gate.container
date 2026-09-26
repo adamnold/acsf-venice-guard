@@ -1,0 +1,36 @@
+[Unit]
+Description=ACSF Venice Guard - Gate (what OpenCode talks to)
+BindsTo=acsf-venice-guard-auditor.service acsf-venice-guard-engine.service
+After=acsf-venice-guard-auditor.service acsf-venice-guard-engine.service
+# Stop retrying after 5 failed starts in 2 minutes instead of looping forever.
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Container]
+ContainerName=acsf-venice-guard-gate
+Image=localhost/acsf-venice-guard-gate:0.1.4
+Pull=never
+Exec=python gate.py
+Environment=GATE_TCP=
+Network=acsf-core.network
+UserNS=keep-id:uid=10001,gid=10001
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+Volume=%h/.config/acsf-venice-guard/hop/gate:/run/secrets/hop-gate:ro,z
+Volume=%h/.config/acsf-venice-guard/models.json:/etc/acsf/models.json:ro,z
+Volume=%h/.config/acsf-venice-guard/opencode-host.token:/etc/acsf/tokens/host.token:ro,z
+Volume=%h/.local/share/acsf-venice-guard/gate:/data:Z
+# The host reaches the Gate only through this socket, via
+# acsf-venice-guard-proxy.socket on 127.0.0.1:8484. No port is published.
+Volume=%t/acsf-venice-guard/gate:/run/acsf:z
+Label=app=acsf-venice-guard
+PodmanArgs=--pids-limit=128 --memory=512m
+
+[Service]
+ExecStartPre=%h/.local/libexec/acsf-venice-guard/preflight gate
+Restart=on-failure
+RestartSec=5
+
+# No [Install] section on purpose: the Guard starts only when you run
+# `acsf-venice-guard start`, never silently at login.

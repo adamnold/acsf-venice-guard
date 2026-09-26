@@ -1,0 +1,9 @@
+[Unit]
+Description=ACSF Venice Guard - OpenCode endpoint on 127.0.0.1:8484 (loopback only)
+
+[Socket]
+ListenStream=127.0.0.1:8484
+FreeBind=false
+
+[Install]
+WantedBy=sockets.target

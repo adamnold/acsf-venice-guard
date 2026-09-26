@@ -1,0 +1,53 @@
+{
+  "_comment": "ACSF Venice Guard allowlist. Only these models can be used, only in TEE-only mode. tools=false models are chat-only: any tool use is refused. Changing this file requires re-running the installer, which records its hash.",
+  "models": [
+    {
+      "name": "glm-5-3",
+      "venice": "e2ee-glm-5-3-p",
+      "label": "GLM 5.3 (TEE)",
+      "vision": false,
+      "tools": true,
+      "role": "default",
+      "context": 1000000,
+      "output": 32768
+    },
+    {
+      "name": "gemma-4-26b",
+      "venice": "e2ee-gemma-4-26b-a4b-uncensored-p",
+      "label": "Gemma 4 26B Uncensored (TEE, chat only)",
+      "vision": false,
+      "tools": false,
+      "role": null,
+      "context": 64000,
+      "output": 4096
+    },
+    {
+      "name": "qwen-2-5-7b",
+      "venice": "e2ee-qwen-2-5-7b-p",
+      "label": "Qwen 2.5 7B (TEE, chat only)",
+      "vision": false,
+      "tools": false,
+      "role": null,
+      "context": 32000,
+      "output": 4096
+    }
+  ],
+  "attestation_window_seconds": 600,
+  "receipt_wait_seconds": 30,
+  "venice_parameters": {
+    "enable_e2ee": false,
+    "enable_web_search": "off",
+    "enable_web_scraping": false,
+    "enable_web_citations": false,
+    "enable_x_search": false,
+    "include_venice_system_prompt": false,
+    "include_search_results_in_stream": false,
+    "return_search_results_as_documents": false
+  },
+  "verification_hosts": [
+    "nras.attestation.nvidia.com",
+    "pccs.phala.network",
+    "api.trustedservices.intel.com",
+    "certificates.trustedservices.intel.com"
+  ]
+}

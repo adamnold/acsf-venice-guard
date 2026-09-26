@@ -1,0 +1,10 @@
+[Unit]
+Description=ACSF Venice Guard - loopback bridge to the Gate socket
+Requires=acsf-venice-guard-proxy.socket
+# Requisite: a connection from OpenCode never starts the Guard by itself.
+Requisite=acsf-venice-guard-gate.service
+After=acsf-venice-guard-gate.service
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=10min %t/acsf-venice-guard/gate/gate.sock
+PrivateTmp=true

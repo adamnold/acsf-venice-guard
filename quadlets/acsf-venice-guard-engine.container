@@ -1,0 +1,33 @@
+[Unit]
+Description=ACSF Venice Guard - Verification engine (jooray/venice-e2ee-proxy, pinned; attestation and receipts only)
+BindsTo=acsf-venice-guard-auditor.service
+After=acsf-venice-guard-auditor.service
+# Stop retrying after 5 failed starts in 2 minutes instead of looping forever.
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Container]
+ContainerName=acsf-venice-guard-engine
+Image=localhost/acsf-venice-guard-engine:0.1.4
+Pull=never
+Network=acsf-core.network
+UserNS=keep-id:uid=1000,gid=1000
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+# The engine never sees the Venice key. Its "API key" is a hop token the
+# Auditor recognises; the Auditor swaps in the real key.
+EnvironmentFile=%h/.config/acsf-venice-guard/hop/engine.env
+Environment=VENICE_BASE_URL=http://acsf-venice-guard-auditor:8700
+Environment=NO_PROXY=acsf-venice-guard-auditor
+Volume=%h/.local/share/acsf-venice-guard/engine:/data:Z
+Label=app=acsf-venice-guard
+PodmanArgs=--pids-limit=128 --memory=768m
+
+[Service]
+ExecStartPre=%h/.local/libexec/acsf-venice-guard/preflight engine
+Restart=on-failure
+RestartSec=5
+
+# No [Install] section on purpose: the Guard starts only when you run
+# `acsf-venice-guard start`, never silently at login.

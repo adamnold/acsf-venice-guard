@@ -1,0 +1,40 @@
+# Verification engine: pinned jooray/venice-e2ee-proxy + pinned venice-e2ee,
+# compiled from source (the prebuilt dist/ in the library repo is discarded),
+# dependencies installed from our reviewed lockfile with integrity hashes.
+# Build context: the project root, after the installer has placed a verified
+# checkout at build/engine-src (see host/acsf-venice-guard, "fetch_engine").
+ARG NODE_IMAGE
+FROM ${NODE_IMAGE} AS build
+ENV NPM_CONFIG_UPDATE_NOTIFIER=false NPM_CONFIG_FUND=false NPM_CONFIG_AUDIT=false
+WORKDIR /src
+COPY build/engine-src/ ./
+COPY engine/package-lock.json ./package-lock.json
+COPY engine/acsf-engine.ts ./src/acsf-engine.ts
+RUN rm -rf venice-e2ee/dist dist \
+ && npm ci --ignore-scripts --no-audit --no-fund \
+ && ./node_modules/.bin/tsc -p venice-e2ee \
+ && ./node_modules/.bin/tsc \
+ && test -f dist/acsf-engine.js && test -f venice-e2ee/dist/index.js \
+ && npm prune --omit=dev --ignore-scripts --no-audit --no-fund \
+ && rm -rf src test venice-e2ee/src venice-e2ee/test
+
+FROM ${NODE_IMAGE}
+RUN mkdir -p /app /data && chown node:node /data
+COPY --from=build /src/package.json /app/package.json
+COPY --from=build /src/dist /app/dist
+COPY --from=build /src/node_modules /app/node_modules
+COPY --from=build /src/venice-e2ee/package.json /app/venice-e2ee/package.json
+COPY --from=build /src/venice-e2ee/dist /app/venice-e2ee/dist
+COPY --from=build /src/LICENSE /app/LICENSE
+# Readable by the unprivileged runtime user, writable by nobody.
+RUN chmod -R a+rX,go-w /app
+WORKDIR /app
+USER node
+ENV NODE_ENV=production \
+    HOST=0.0.0.0 PORT=8600 \
+    VERIFY_ATTESTATION=true ENABLE_DCAP=true VERIFY_GPU_ATTESTATION=true \
+    VERIFY_GPU_TOKEN_SIGNATURES=true VERIFY_RECEIPTS=true VERIFY_UPSTREAM_SESSIONS=true \
+    ACI_ATTESTATION_URL= \
+    RECEIPT_ANCHOR_STORE=/data/receipt-anchors.json \
+    SESSION_TTL=600000 NODE_USE_ENV_PROXY=1
+CMD ["node", "dist/acsf-engine.js"]
