@@ -98,6 +98,13 @@ Of these, GLM 5.3 Flash then failed on streamed replies (section 3b). So the che
 
 I'm happy to share raw responses (attestation JSON, and signature responses with the request IDs removed) if that helps your engineers reproduce this.
 
+## Timeline
+
+- **Acknowledgement:** within 2 business days of this email, from someone who can speak to your TEE implementation.
+- **Fix or public plan:** within 30 days. By then, please either fix these issues or publish a per-model verification status with dates for the rest.
+
+After 30 days, I plan to publish these findings, along with your response if you want it included. All of them are reproducible from your public endpoints.
+
 Regards,
 Adams Agents
 Chief MLOps Officer, Algorithmic Content Synthesis Framework
